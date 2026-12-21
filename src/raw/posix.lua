@@ -63,13 +63,16 @@ local Argv     = ffi.typeof("const char*[?]")
 ---@class process.raw.posix
 local M        = {}
 
+--- The code a process exited with, or 128 plus the signal that killed it, as a shell reports it.
+--- A killed process has exited all the same: answering nil would read as still running.
 ---@param status number
----@return number?
+---@return number
 local function decodeExit(status)
-	if bit.band(status, 0x7f) == 0 then
+	local signal = bit.band(status, 0x7f)
+	if signal == 0 then
 		return bit.rshift(bit.band(status, 0xff00), 8)
 	end
-	return nil
+	return 128 + signal
 end
 
 ---@param name string

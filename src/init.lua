@@ -130,6 +130,9 @@ function process.spawn(name, args, opts)
 	function child:poll()
 		outDone = drain(outStream, stdoutBuf) or outDone
 		errDone = drain(errStream, stderrBuf) or errDone
+		-- The poll that saw the exit reaped the child (POSIX) or closed its handle (Windows); asking
+		-- again would read a process that is gone, and POSIX would answer 0 for it.
+		if hasExitCode then return exitCode end
 		local code = pollHandle(result)
 		if code ~= nil then exitCode = code --[[@as number?]]; hasExitCode = true end
 		return code

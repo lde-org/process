@@ -158,6 +158,31 @@ test.it("spawn Child:poll then :wait returns the captured output", function()
 	test.truthy(stdout and stdout:find("hi"))
 end)
 
+test.skipIf(isWindows)("spawn Child:poll reports a child killed by a signal as 128 plus the signal", function()
+	local child = assert(process.spawn(sh, { shc, "kill -9 $$" }))
+	local code
+	local deadline = os.clock() + 10
+	repeat code = child:poll() until code ~= nil or os.clock() > deadline
+	test.equal(code, 137)
+	test.equal(child:poll(), 137, "a second poll answers the same")
+	test.equal((child:wait()), 137)
+end)
+
+test.it("spawn Child:poll keeps a non-zero exit code across polls", function()
+	local child = assert(process.spawn(sh, { shc, "exit 3" }))
+	local code
+	local deadline = os.clock() + 10
+	repeat code = child:poll() until code ~= nil or os.clock() > deadline
+	test.equal(code, 3)
+	test.equal(child:poll(), 3, "the exit is not polled again and lost")
+	test.equal((child:wait()), 3)
+end)
+
+test.skipIf(isWindows)("exec reports a child killed by a signal", function()
+	local code = process.exec(sh, { shc, "kill -9 $$" })
+	test.equal(code, 137)
+end)
+
 --
 -- stdio modes
 --
