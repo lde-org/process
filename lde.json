@@ -2,11 +2,11 @@
 	"name": "process",
 	"description": "A cross platform process library for lde.",
 	"authors": ["David Cruz <david@bycruz.dev>"],
-	"version": "0.1.2",
+	"version": "0.1.3",
 	"dependencies": {},
 	"features": {
-		"windows": ["process.raw.posix"],
-		"unix": ["process.raw.windows"]
+		"windows": ["process.raw.windows"],
+		"unix": ["process.raw.posix"]
 	},
 	"devDependencies": {
 		"lde-test": { "git": "https://github.com/lde-org/lde" }
