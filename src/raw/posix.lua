@@ -1,5 +1,4 @@
 local ffi = require("ffi")
-local sb  = require("string.buffer")
 
 ffi.cdef([[
 	typedef int pid_t;
@@ -37,10 +36,7 @@ local SIGTERM  = 15
 local SIGKILL  = 9
 local O_WRONLY = 1
 local POLLIN   = 1
-local POLLHUP  = 16
 local EINTR    = 4
-
----@diagnostic disable: assign-type-mismatch # Ignore incessant ffi type cast annoyance
 
 ---@class process.ffi.IntBox: ffi.cdata*
 ---@field [0] number
@@ -64,7 +60,7 @@ local PollFds  = ffi.typeof("struct pollfd[?]")
 ---@type fun(size: number): process.ffi.Argv
 local Argv     = ffi.typeof("const char*[?]")
 
----@class process.raw
+---@class process.raw.posix
 local M        = {}
 
 ---@param status number

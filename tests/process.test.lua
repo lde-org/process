@@ -28,7 +28,7 @@ end)
 
 test.it("exec captures stderr (merged into stdout on posix)", function()
 	local cmd = isWindows and "echo err 1>&2" or "printf err >&2"
-	local code, stdout, stderr = process.exec(sh, { shc, cmd })
+	local code, _, stderr = process.exec(sh, { shc, cmd })
 	test.equal(code, 0)
 	-- stderr is captured separately on all platforms
 	test.truthy(stderr and stderr:find("err"))
@@ -84,14 +84,13 @@ end)
 --
 
 test.it("spawn returns a Child with a pid", function()
-	local child, err = process.spawn(sh, { shc, "exit 0" })
-	test.truthy(child, err)
+	local child = assert(process.spawn(sh, { shc, "exit 0" }))
 	test.truthy(child.pid > 0)
 	child:wait()
 end)
 
 test.it("spawn Child:wait returns exit code", function()
-	local child = process.spawn(sh, { shc, "exit 42" })
+	local child = assert(process.spawn(sh, { shc, "exit 42" }))
 	test.truthy(child)
 	local code = child:wait()
 	test.equal(code, 42)
@@ -99,7 +98,7 @@ end)
 
 test.it("spawn Child:wait captures stdout when piped", function()
 	local cmd = isWindows and "echo hi" or "printf hi"
-	local child = process.spawn(sh, { shc, cmd }, { stdout = "pipe" })
+	local child = assert(process.spawn(sh, { shc, cmd }, { stdout = "pipe" }))
 	test.truthy(child)
 	local code, stdout = child:wait()
 	test.equal(code, 0)
@@ -108,7 +107,7 @@ end)
 
 test.it("spawn Child:kill terminates the process", function()
 	local cmd = isWindows and "timeout /t 30 /nobreak >nul" or "sleep 30"
-	local child = process.spawn(sh, { shc, cmd })
+	local child = assert(process.spawn(sh, { shc, cmd }))
 	test.truthy(child)
 	child:kill(true)
 	child:wait() -- must not hang
@@ -117,7 +116,7 @@ end)
 
 test.it("spawn Child:poll returns nil while running", function()
 	local cmd = isWindows and "timeout /t 30 /nobreak >nul" or "sleep 30"
-	local child = process.spawn(sh, { shc, cmd })
+	local child = assert(process.spawn(sh, { shc, cmd }))
 	test.truthy(child)
 	local code = child:poll()
 	test.falsy(code) -- still running
@@ -134,8 +133,7 @@ test.it("spawn+poll drains a child that emits more than the pipe buffer", functi
 	local cmd = isWindows
 		and ("for /l %i in (1,1,700) do @echo " .. line)
 		or ("i=0; while [ $i -lt 700 ]; do echo " .. line .. "; i=$((i+1)); done")
-	local child, err = process.spawn(sh, { shc, cmd }, { stdout = "pipe", stderr = "pipe" })
-	test.truthy(child, err)
+	local child = assert(process.spawn(sh, { shc, cmd }, { stdout = "pipe", stderr = "pipe" }))
 	local code
 	for _ = 1, 100000 do -- bounded: the old code hangs here (child never exits)
 		code = child:poll()
@@ -149,8 +147,7 @@ end)
 
 test.it("spawn Child:poll then :wait returns the captured output", function()
 	local cmd = isWindows and "echo hi" or "printf hi"
-	local child, err = process.spawn(sh, { shc, cmd }, { stdout = "pipe" })
-	test.truthy(child, err)
+	local child = assert(process.spawn(sh, { shc, cmd }, { stdout = "pipe" }))
 	local code
 	for _ = 1, 10000 do
 		code = child:poll()
@@ -173,7 +170,7 @@ test.it("exec with stdout=null discards output", function()
 end)
 
 test.it("exec with stderr=null discards stderr", function()
-	local code, stdout, stderr = process.exec(sh, { shc, "exit 0" }, { stderr = "null" })
+	local code, _, stderr = process.exec(sh, { shc, "exit 0" }, { stderr = "null" })
 	test.equal(code, 0)
 	test.falsy(stderr)
 end)
@@ -185,16 +182,16 @@ test.it("exec with stdout=inherit does not capture stdout", function()
 end)
 
 test.it("exec with stderr=inherit does not capture stderr", function()
-	local code, stdout, stderr = process.exec(sh, { shc, "exit 0" }, { stdout = "null", stderr = "inherit" })
+	local code, _, stderr = process.exec(sh, { shc, "exit 0" }, { stdout = "null", stderr = "inherit" })
 	test.equal(code, 0)
 	test.falsy(stderr)
 end)
 
 test.it("spawn with stderr=pipe captures stderr separately", function()
 	local cmd = isWindows and "echo hello" or "printf hello"
-	local child = process.spawn(sh, { shc, cmd }, { stdout = "pipe", stderr = "pipe" })
+	local child = assert(process.spawn(sh, { shc, cmd }, { stdout = "pipe", stderr = "pipe" }))
 	test.truthy(child)
-	local code, stdout, stderr = child:wait()
+	local code, stdout = child:wait()
 	test.equal(code, 0)
 	test.truthy(stdout and stdout:find("hello"))
 end)

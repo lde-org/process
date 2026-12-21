@@ -134,11 +134,10 @@ local DwordBox               = ffi.typeof("DWORD[1]")
 ---@type fun(size: number, s: string?): process.ffi.CharBuf
 local CharBuf                = ffi.typeof("char[?]")
 
----@class process.raw
+---@class process.raw.windows
 local M                      = {}
 
 ---@param s string
----@return string
 local function escapeArg(s)
 	if not s:find('[ \t\n\v"\\]') and s ~= "" then return s end
 	local out, i = { '"' }, 1
@@ -164,7 +163,6 @@ end
 ---@param name string
 ---@param args string[]
 ---@param unsafe boolean? # true: join name and args with spaces verbatim (no quoting/escaping); the caller must pre-quote (e.g. a fully-quoted command string handed to cmd /c)
----@return string
 local function buildCmdLine(name, args, unsafe)
 	if unsafe then
 		local parts = { name }
@@ -202,7 +200,6 @@ local function nullHandle(write)
 end
 
 ---@param overrides table<string, string>
----@return string
 local function buildEnvBlock(overrides)
 	-- Start with current environment
 	local env = {}

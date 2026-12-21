@@ -1,6 +1,22 @@
 local isWindows = jit.os == "Windows"
 
----@class process.raw
+--- A C number or a Lua one, as the Lua number a caller expects.
+---@param value any
+---@return number?
+local function asNumber(value)
+	return tonumber(value)
+end
+
+---@class process.raw.Spawned
+---@field pid number
+---@field handle ffi.cdata*
+---@field stdoutHandle ffi.cdata*?
+---@field stderrHandle ffi.cdata*?
+---@field stdoutFd number?
+---@field stderrFd number?
+
+--- The platform implementation: a pid number on POSIX, a process handle on Windows.
+---@type process.raw.windows|process.raw.posix
 local raw = isWindows
 	and require("process.raw.windows")
 	or require("process.raw.posix")
@@ -36,16 +52,27 @@ else
 	process.platform = "unix"
 end
 
-local function waitHandle(r)
-	if isWindows then return raw.wait(r.handle) else return raw.wait(r.pid) end
-end
 
+---@param r process.raw.Spawned
 local function pollHandle(r)
-	if isWindows then return raw.poll(r.handle) else return raw.poll(r.pid) end
+	if isWindows then
+		---@cast raw process.raw.windows
+		return raw.poll(r.handle)
+	end
+	---@cast raw process.raw.posix
+	return raw.poll(r.pid)
 end
 
+---@param r process.raw.Spawned
+---@param force boolean?
 local function killHandle(r, force)
-	if isWindows then raw.kill(r.handle) else raw.kill(r.pid, force) end
+	if isWindows then
+		---@cast raw process.raw.windows
+		raw.kill(r.handle)
+	else
+		---@cast raw process.raw.posix
+		raw.kill(r.pid, force)
+	end
 end
 
 --- Spawn a process asynchronously. Returns a Child handle.
@@ -64,6 +91,7 @@ function process.spawn(name, args, opts)
 		unsafe = opts.unsafe,
 	})
 	if not result then return nil, err end
+	---@cast result process.raw.Spawned
 
 	-- Piped output is drained incrementally into these buffers. poll() reads
 	-- whatever is available before checking the process state, so a child that
@@ -76,16 +104,22 @@ function process.spawn(name, args, opts)
 	local errStream = isWindows and result.stderrHandle or result.stderrFd
 	local stdoutBuf, stderrBuf = buffer.new(), buffer.new()
 	local outDone, errDone = outStream == nil, errStream == nil
-	local exitCode ---@type number?
+	---@type number?
+	local exitCode = 0
+	local hasExitCode = false
 
 	--- Drain whatever output is currently available from one pipe; returns
 	--- true once it hit EOF (the stream is closed after that).
 	---@param stream number|ffi.cdata*?
 	---@param buf string.buffer
-	---@return boolean
 	local function drain(stream, buf)
 		if stream == nil then return true end
-		return raw.readAvailable(stream, buf) == "eof"
+		if isWindows then
+			---@cast raw process.raw.windows
+			return raw.readAvailable(stream --[[@as ffi.cdata*]], buf) == "eof"
+		end
+		---@cast raw process.raw.posix
+		return raw.readAvailable(stream --[[@as number]], buf) == "eof"
 	end
 
 	---@type process.Child
@@ -97,10 +131,11 @@ function process.spawn(name, args, opts)
 		outDone = drain(outStream, stdoutBuf) or outDone
 		errDone = drain(errStream, stderrBuf) or errDone
 		local code = pollHandle(result)
-		if code ~= nil then exitCode = code end
+		if code ~= nil then exitCode = code --[[@as number?]]; hasExitCode = true end
 		return code
 	end
 
+	---@return number?, string?, string?
 	function child:wait()
 		-- Block until both pipes are drained to EOF and the process exited.
 		if isWindows then
@@ -111,6 +146,7 @@ function process.spawn(name, args, opts)
 				-- Poll the process with a short timeout while keeping the pipes
 				-- flowing; WAIT_FAILED (handle closed by an earlier poll()) just
 				-- loops until the broken-pipe EOFs show up.
+				---@cast raw process.raw.windows
 				if raw.waitTimeout(result.handle, 25) then break end
 			end
 		else
@@ -119,6 +155,7 @@ function process.spawn(name, args, opts)
 				errDone = drain(errStream, stderrBuf) or errDone
 				if outDone and errDone then break end
 				-- POSIX-only branch: the streams are fds here, not handles.
+				---@cast raw process.raw.posix
 				raw.waitPipe(outDone and nil or outStream --[[@as number?]],
 					errDone and nil or errStream --[[@as number?]])
 			end
@@ -128,12 +165,31 @@ function process.spawn(name, args, opts)
 		outDone = drain(outStream, stdoutBuf) or outDone
 		errDone = drain(errStream, stderrBuf) or errDone
 
-		local code = exitCode or waitHandle(result)
 		-- Non-piped streams (null/inherit) return nil output, matching the
 		-- pre-buffering contract; piped streams return the captured bytes.
-		local stdout = outStream ~= nil and stdoutBuf:tostring() or nil
-		local stderr = errStream ~= nil and stderrBuf:tostring() or nil
-		return code, stdout, stderr
+		---@type string?
+		local stdout
+		---@type string?
+		local stderr
+		if outStream ~= nil then stdout = stdoutBuf:tostring() end
+		if errStream ~= nil then stderr = stderrBuf:tostring() end
+		if hasExitCode then
+			---@type number?
+			local known = exitCode
+			return known, stdout, stderr
+		end
+		---@type number?
+		local status
+		if isWindows then
+			---@cast raw process.raw.windows
+			status = asNumber(raw.wait(result.handle))
+		else
+			---@cast raw process.raw.posix
+			status = asNumber(raw.wait(result.pid))
+		end
+		---@type number?
+		local finished = status
+		return finished, stdout, stderr
 	end
 
 	return child

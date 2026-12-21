@@ -4,6 +4,10 @@
 	"authors": ["David Cruz <david@bycruz.dev>"],
 	"version": "0.1.2",
 	"dependencies": {},
+	"features": {
+		"windows": ["process.raw.posix"],
+		"unix": ["process.raw.windows"]
+	},
 	"devDependencies": {
 		"lde-test": { "git": "https://github.com/lde-org/lde" }
 	}
