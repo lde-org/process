@@ -238,3 +238,24 @@ test.it("exec returns non-zero code when binary does not exist", function()
 	local code = process.exec("__no_such_binary__", {})
 	test.truthy(code ~= 0)
 end)
+
+--
+-- several children at once
+--
+
+test.it("a child which has ended leaves the pipes of others alone", function()
+	local function start(text)
+		return assert(process.spawn(sh, { shc, "echo " .. text }, { stdout = "pipe", stderr = "pipe" }))
+	end
+	local first = start("first")
+	repeat local code = first:poll() until code ~= nil
+	first:poll() -- The end of its output may come after its exit.
+
+	-- It gets the numbers which the pipes of the first one had.
+	local second = start("second")
+	for _ = 1, 100000 do first:poll() end
+	local _, stdout = second:wait()
+	test.truthy(stdout and stdout:find("second"), "its output went to the first one: " .. tostring(stdout))
+	local _, before = first:wait()
+	test.falsy(before and before:find("second"))
+end)

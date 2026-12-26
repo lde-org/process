@@ -109,7 +109,8 @@ function process.spawn(name, args, opts)
 	local hasExitCode = false
 
 	--- Drain whatever output is currently available from one pipe; returns
-	--- true once it hit EOF (the stream is closed after that).
+	--- true once it hit EOF. The stream is closed then, and must not be drained again: its number may
+	--- belong to another file by now.
 	---@param stream number|ffi.cdata*?
 	---@param buf string.buffer
 	local function drain(stream, buf)
@@ -128,8 +129,8 @@ function process.spawn(name, args, opts)
 	function child:kill(force) killHandle(result, force) end
 
 	function child:poll()
-		outDone = drain(outStream, stdoutBuf) or outDone
-		errDone = drain(errStream, stderrBuf) or errDone
+		outDone = outDone or drain(outStream, stdoutBuf)
+		errDone = errDone or drain(errStream, stderrBuf)
 		-- The poll that saw the exit reaped the child (POSIX) or closed its handle (Windows); asking
 		-- again would read a process that is gone, and POSIX would answer 0 for it.
 		if hasExitCode then return exitCode end
@@ -143,8 +144,8 @@ function process.spawn(name, args, opts)
 		-- Block until both pipes are drained to EOF and the process exited.
 		if isWindows then
 			while not (outDone and errDone) do
-				outDone = drain(outStream, stdoutBuf) or outDone
-				errDone = drain(errStream, stderrBuf) or errDone
+				outDone = outDone or drain(outStream, stdoutBuf)
+				errDone = errDone or drain(errStream, stderrBuf)
 				if outDone and errDone then break end
 				-- Poll the process with a short timeout while keeping the pipes
 				-- flowing; WAIT_FAILED (handle closed by an earlier poll()) just
@@ -154,8 +155,8 @@ function process.spawn(name, args, opts)
 			end
 		else
 			while not (outDone and errDone) do
-				outDone = drain(outStream, stdoutBuf) or outDone
-				errDone = drain(errStream, stderrBuf) or errDone
+				outDone = outDone or drain(outStream, stdoutBuf)
+				errDone = errDone or drain(errStream, stderrBuf)
 				if outDone and errDone then break end
 				-- POSIX-only branch: the streams are fds here, not handles.
 				---@cast raw process.raw.posix
@@ -165,8 +166,8 @@ function process.spawn(name, args, opts)
 		end
 
 		-- Final drain: pick up bytes written just before the child exited.
-		outDone = drain(outStream, stdoutBuf) or outDone
-		errDone = drain(errStream, stderrBuf) or errDone
+		outDone = outDone or drain(outStream, stdoutBuf)
+		errDone = errDone or drain(errStream, stderrBuf)
 
 		-- Non-piped streams (null/inherit) return nil output, matching the
 		-- pre-buffering contract; piped streams return the captured bytes.
