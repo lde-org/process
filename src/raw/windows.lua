@@ -38,6 +38,16 @@ ffi.cdef([[
 		DWORD  dwThreadId;
 	} PROCESS_INFORMATION;
 
+	typedef struct {
+		STARTUPINFOA StartupInfo;
+		void* lpAttributeList;
+	} STARTUPINFOEXA;
+
+	BOOL InitializeProcThreadAttributeList(void* list, DWORD count, DWORD flags, size_t* size);
+	BOOL UpdateProcThreadAttribute(void* list, DWORD flags, size_t attribute, void* value, size_t size, void* previous, size_t* returned);
+	void DeleteProcThreadAttributeList(void* list);
+	BOOL GetHandleInformation(HANDLE hObject, DWORD* lpdwFlags);
+
 	BOOL CreateProcessA(
 		const char* lpApplicationName,
 		char*       lpCommandLine,
@@ -73,6 +83,8 @@ local HANDLE_FLAG_INHERIT    = 0x00000001
 local INFINITE               = 0xFFFFFFFF
 local STILL_ACTIVE           = 259
 local CREATE_NO_WINDOW       = 0x08000000
+local EXTENDED_STARTUPINFO   = 0x00080000
+local HANDLE_LIST            = 0x00020002
 local STD_INPUT_HANDLE       = ffi.cast("DWORD", -10)
 local STD_OUTPUT_HANDLE      = ffi.cast("DWORD", -11)
 local STD_ERROR_HANDLE       = ffi.cast("DWORD", -12)
@@ -102,11 +114,15 @@ local SecurityAttributesSize = ffi.sizeof("SECURITY_ATTRIBUTES")
 ---@field hStdOutput ffi.cdata*
 ---@field hStdError ffi.cdata*
 
----@type fun(): process.ffi.StartupInfoA
-local StartupInfoA           = ffi.typeof("STARTUPINFOA")
+---@class process.ffi.StartupInfoExA: ffi.cdata*
+---@field StartupInfo process.ffi.StartupInfoA
+---@field lpAttributeList ffi.cdata*
+
+---@type fun(): process.ffi.StartupInfoExA
+local StartupInfoExA         = ffi.typeof("STARTUPINFOEXA")
 
 ---@type number
-local StartupInfoASize       = ffi.sizeof("STARTUPINFOA")
+local StartupInfoExASize     = ffi.sizeof("STARTUPINFOEXA")
 
 ---@class process.ffi.ProcessInformation: ffi.cdata*
 ---@field hProcess ffi.cdata*
@@ -194,9 +210,43 @@ end
 ---@param write boolean
 ---@return ffi.cdata*?
 local function nullHandle(write)
-	local h = kernel32.CreateFileA("nul", write and GENERIC_WRITE or GENERIC_READ, 0, nil, OPEN_EXISTING,
+	local sa = SecurityAttributes()
+	sa.nLength = SecurityAttributesSize
+	sa.bInheritHandle = 1
+	local h = kernel32.CreateFileA("nul", write and GENERIC_WRITE or GENERIC_READ, 0, sa, OPEN_EXISTING,
 		FILE_ATTRIBUTE_NORMAL, nil)
 	return h ~= INVALID_HANDLE_VALUE and h or nil
+end
+
+--- Which handles a program gets: only its own. Without a list it gets all which are open, and a file that is downloaded
+--- meanwhile cannot be renamed until the program has ended.
+---@param handles ffi.cdata*[]
+---@return ffi.cdata*? list # nil if there is nothing to hand over.
+---@return ffi.cdata*? values # Has to live as long as the list.
+local function makeHandleList(handles)
+	local count, found = 0, ffi.new("HANDLE[3]")
+	local flags = DwordBox()
+	for _, handle in ipairs(handles) do
+		local isKnown = false
+		for index = 0, count - 1 do isKnown = isKnown or found[index] == handle end
+		-- The streams of a program without a console are not open, or not for others.
+		if not isKnown and kernel32.GetHandleInformation(handle, flags) ~= 0 then
+			if bit.band(tonumber(flags[0]), HANDLE_FLAG_INHERIT) ~= 0 or kernel32.SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) ~= 0 then
+				found[count] = handle
+				count = count + 1
+			end
+		end
+	end
+	if count == 0 then return nil, nil end
+	local size = ffi.new("size_t[1]")
+	kernel32.InitializeProcThreadAttributeList(nil, 1, 0, size)
+	local list = ffi.new("uint64_t[?]", math.ceil(tonumber(size[0]) / 8))
+	if kernel32.InitializeProcThreadAttributeList(list, 1, 0, size) == 0 then return nil, nil end
+	if kernel32.UpdateProcThreadAttribute(list, 0, HANDLE_LIST, found, count * ffi.sizeof("HANDLE"), nil, nil) == 0 then
+		kernel32.DeleteProcThreadAttributeList(list)
+		return nil, nil
+	end
+	return list, found
 end
 
 ---@param overrides table<string, string>
@@ -244,8 +294,9 @@ function M.spawn(name, args, opts)
 	local stderrMode = opts.stderr or "pipe"
 	local hasStdin   = opts.stdin ~= nil or opts.keepsStdin == true
 
-	local si         = StartupInfoA()
-	si.cb            = StartupInfoASize
+	local extended   = StartupInfoExA()
+	local si         = extended.StartupInfo
+	si.cb            = StartupInfoExASize
 	si.dwFlags       = STARTF_USESTDHANDLES
 
 	local stdinR, stdinW, stdoutR, stdoutW, stderrR, stderrW
@@ -287,10 +338,14 @@ function M.spawn(name, args, opts)
 	local envBlock = envStr and ffi.cast("void*", envStr) or nil
 	local pi       = ProcessInformation()
 
+	local list, values = makeHandleList({ si.hStdInput, si.hStdOutput, si.hStdError })
+	extended.lpAttributeList = list
 	local ok       = kernel32.CreateProcessA(
-		nil, cmdLine, nil, nil, 1,
-		CREATE_NO_WINDOW, envBlock, opts.cwd or nil, si, pi
+		nil, cmdLine, nil, nil, list and 1 or 0,
+		CREATE_NO_WINDOW + EXTENDED_STARTUPINFO, envBlock, opts.cwd or nil, si, pi
 	)
+	if list then kernel32.DeleteProcThreadAttributeList(list) end
+	values = nil
 
 	if stdinR then kernel32.CloseHandle(stdinR) end
 	if stdoutW then kernel32.CloseHandle(stdoutW) end
