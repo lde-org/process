@@ -10,6 +10,8 @@ end
 ---@class process.raw.Spawned
 ---@field pid number
 ---@field handle ffi.cdata*
+---@field stdinHandle ffi.cdata*?
+---@field stdinFd number?
 ---@field stdoutHandle ffi.cdata*?
 ---@field stderrHandle ffi.cdata*?
 ---@field stdoutFd number?
@@ -29,6 +31,7 @@ local buffer = require("string.buffer")
 ---@field cwd string?
 ---@field env table<string, string>?
 ---@field stdin string?
+---@field keepsStdin boolean? # For `child:write`. The child sees the end of its input when it is waited for.
 ---@field stdout process.Stdio?
 ---@field stderr process.Stdio?
 ---@field unsafe boolean? # Windows only: pass name and args through verbatim (space-joined, no quoting/escaping). Use when args already form a fully-quoted shell command string (e.g. { "/c", cmd } for cmd.exe, whose quote handling is incompatible with per-arg escaping); the caller owns quoting. No-op on POSIX, where args are passed to the child directly.
@@ -38,6 +41,8 @@ local buffer = require("string.buffer")
 ---@field kill fun(self: process.Child, force: boolean?)
 ---@field wait fun(self: process.Child): number?, string?, string?
 ---@field poll fun(self: process.Child): number?
+---@field write fun(self: process.Child, text: string): boolean # Needs `keepsStdin`. False if the child is gone.
+---@field take fun(self: process.Child): string # What `poll` got from a piped stdout since the last call. `wait` returns only the rest.
 
 ---@class process
 local process = {}
@@ -86,6 +91,7 @@ function process.spawn(name, args, opts)
 		cwd    = opts.cwd,
 		env    = opts.env,
 		stdin  = opts.stdin,
+		keepsStdin = opts.keepsStdin,
 		stdout = opts.stdout or "null",
 		stderr = opts.stderr or "null",
 		unsafe = opts.unsafe,
@@ -128,6 +134,21 @@ function process.spawn(name, args, opts)
 
 	function child:kill(force) killHandle(result, force) end
 
+	local input = isWindows and result.stdinHandle or result.stdinFd
+
+	---@param text string
+	function child:write(text)
+		if input == nil then return false end
+		return raw.write(input --[[@as any]], text)
+	end
+
+	local function closeInput()
+		if input ~= nil then raw.close(input --[[@as any]]) end
+		input = nil
+	end
+
+	function child:take() return stdoutBuf:get() end
+
 	function child:poll()
 		outDone = outDone or drain(outStream, stdoutBuf)
 		errDone = errDone or drain(errStream, stderrBuf)
@@ -135,12 +156,13 @@ function process.spawn(name, args, opts)
 		-- again would read a process that is gone, and POSIX would answer 0 for it.
 		if hasExitCode then return exitCode end
 		local code = pollHandle(result)
-		if code ~= nil then exitCode = code --[[@as number?]]; hasExitCode = true end
+		if code ~= nil then exitCode = code --[[@as number?]]; hasExitCode = true; closeInput() end
 		return code
 	end
 
 	---@return number?, string?, string?
 	function child:wait()
+		closeInput()
 		-- Block until both pipes are drained to EOF and the process exited.
 		if isWindows then
 			while not (outDone and errDone) do

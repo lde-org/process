@@ -15,6 +15,8 @@ ffi.cdef([[
 	int   setenv(const char* name, const char* value, int overwrite);
 	int   chdir(const char* path);
 	void  _exit(int status);
+	int   lde_process_fcntl(int fd, int command, ...) __asm__("fcntl");
+	void *lde_process_signal(int signal, void *handler) __asm__("signal");
 ]])
 
 local function ensureStruct(name, definition)
@@ -37,6 +39,9 @@ local SIGKILL  = 9
 local O_WRONLY = 1
 local POLLIN   = 1
 local EINTR    = 4
+local SIGPIPE  = 13
+local SIG_IGN  = ffi.cast("void *", 1)
+local F_SETFD, FD_CLOEXEC = 2, 1
 
 ---@class process.ffi.IntBox: ffi.cdata*
 ---@field [0] number
@@ -86,16 +91,34 @@ local function makeArgv(name, args)
 	return argv
 end
 
+--- Writes all of it. A child which has ended already must not end this process, too.
+---@param fd number
+---@param text string
+---@return boolean isDone
+function M.write(fd, text)
+	local before = ffi.C.lde_process_signal(SIGPIPE, SIG_IGN)
+	local at = 0
+	while at < #text do
+		local count = tonumber(ffi.C.write(fd, ffi.cast("const char *", text) + at, #text - at)) --[[@as number]]
+		if count > 0 then at = at + count elseif ffi.errno() ~= EINTR then break end
+	end
+	ffi.C.lde_process_signal(SIGPIPE, before)
+	return at == #text
+end
+
+---@param fd number
+function M.close(fd) ffi.C.close(fd) end
+
 --- Spawn a child process.
 ---@param name string
 ---@param args string[]
----@param opts { cwd: string?, env: table<string,string>?, stdin: string?, stdout: "pipe"|"inherit"|"null"?, stderr: "pipe"|"inherit"|"null"?, unsafe: boolean? }?
----@return { pid: number, stdoutFd: number?, stderrFd: number? }?, string?
+---@param opts { cwd: string?, env: table<string,string>?, stdin: string?, keepsStdin: boolean?, stdout: "pipe"|"inherit"|"null"?, stderr: "pipe"|"inherit"|"null"?, unsafe: boolean? }?
+---@return { pid: number, stdinFd: number?, stdoutFd: number?, stderrFd: number? }?, string?
 function M.spawn(name, args, opts)
 	opts             = opts or {}
 	local stdoutMode = opts.stdout or "pipe"
 	local stderrMode = opts.stderr or "pipe"
-	local hasStdin   = opts.stdin ~= nil
+	local hasStdin   = opts.stdin ~= nil or opts.keepsStdin == true
 
 	local pIn        = PipeFds()
 	local pOut       = PipeFds()
@@ -133,12 +156,18 @@ function M.spawn(name, args, opts)
 	if stderrMode == "pipe" then ffi.C.close(pErr[1]) end
 
 	if hasStdin then
-		ffi.C.write(pIn[1], opts.stdin, #opts.stdin)
-		ffi.C.close(pIn[1])
+		if opts.stdin then M.write(tonumber(pIn[1]) --[[@as number]], opts.stdin) end
+		if opts.keepsStdin then
+			-- Another child would hold it open, and this one would never see the end.
+			ffi.C.lde_process_fcntl(pIn[1], F_SETFD, ffi.cast("int", FD_CLOEXEC))
+		else
+			ffi.C.close(pIn[1])
+		end
 	end
 
 	return {
 		pid      = tonumber(pid),
+		stdinFd  = opts.keepsStdin and tonumber(pIn[1]) or nil,
 		stdoutFd = stdoutMode == "pipe" and tonumber(pOut[0]) or nil,
 		stderrFd = stderrMode == "pipe" and tonumber(pErr[0]) or nil
 	}

@@ -259,3 +259,46 @@ test.it("a child which has ended leaves the pipes of others alone", function()
 	local _, before = first:wait()
 	test.falsy(before and before:find("second"))
 end)
+
+--
+-- talking to a child
+--
+
+test.it("a child can ask, wait for the answer, and go on", function()
+	local file = os.tmpname()
+	local handle = assert(io.open(file, "w"))
+	handle:write([[
+		io.write("name?\n") io.flush()
+		local name = io.read("*l")
+		io.write("hello " .. name .. "\n") io.flush()
+		assert(io.read("*l") == nil, "the end of its input")
+		os.exit(7)
+	]])
+	handle:close()
+	local child = assert(process.spawn(assert(require("env").execPath()), { "--lua", file }, { keepsStdin = true, stdout = "pipe", stderr = "pipe" }))
+	local function read()
+		local text = ""
+		while not text:find("\n") do
+			assert(child:poll() == nil, "it ended")
+			text = text .. child:take()
+		end
+		return (text:gsub("%s+$", ""))
+	end
+	test.equal(read(), "name?")
+	test.truthy(child:write("you\n"))
+	test.equal(read(), "hello you")
+	local code, rest = child:wait()
+	test.equal(code, 7)
+	test.equal(rest, "")
+	os.remove(file)
+end)
+
+test.it("to write to a child which is gone fails, and nothing else happens", function()
+	local child = assert(process.spawn(sh, { shc, "exit 0" }, { keepsStdin = true }))
+	repeat local code = child:poll() until code ~= nil
+	test.falsy(child:write("anybody?\n"))
+	child = assert(process.spawn(sh, { shc, "exit 0" }, { keepsStdin = true }))
+	os.execute(jit.os == "Windows" and "ping -n 2 127.0.0.1 >nul" or "sleep 0.3")
+	test.falsy(child:write(("x"):rep(1000000)))
+	child:wait()
+end)

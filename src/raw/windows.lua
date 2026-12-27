@@ -223,15 +223,26 @@ local function buildEnvBlock(overrides)
 	return buf:tostring()
 end
 
+---@param handle ffi.cdata*
+---@param text string
+---@return boolean isDone
+function M.write(handle, text)
+	local written = DwordBox()
+	return kernel32.WriteFile(handle, text, #text, written, nil) ~= 0 and written[0] == #text
+end
+
+---@param handle ffi.cdata*
+function M.close(handle) kernel32.CloseHandle(handle) end
+
 ---@param name string
 ---@param args string[]
----@param opts { cwd: string?, env: table<string,string>?, stdin: string?, stdout: "pipe"|"inherit"|"null"?, stderr: "pipe"|"inherit"|"null"?, unsafe: boolean? }?
----@return { handle: ffi.cdata*, pid: number, stdoutHandle: ffi.cdata*?, stderrHandle: ffi.cdata*? }?, string?
+---@param opts { cwd: string?, env: table<string,string>?, stdin: string?, keepsStdin: boolean?, stdout: "pipe"|"inherit"|"null"?, stderr: "pipe"|"inherit"|"null"?, unsafe: boolean? }?
+---@return { handle: ffi.cdata*, pid: number, stdinHandle: ffi.cdata*?, stdoutHandle: ffi.cdata*?, stderrHandle: ffi.cdata*? }?, string?
 function M.spawn(name, args, opts)
 	opts             = opts or {}
 	local stdoutMode = opts.stdout or "pipe"
 	local stderrMode = opts.stderr or "pipe"
-	local hasStdin   = opts.stdin ~= nil
+	local hasStdin   = opts.stdin ~= nil or opts.keepsStdin == true
 
 	local si         = StartupInfoA()
 	si.cb            = StartupInfoASize
@@ -292,14 +303,14 @@ function M.spawn(name, args, opts)
 	kernel32.CloseHandle(pi.hThread)
 
 	if hasStdin then
-		local written = DwordBox()
-		kernel32.WriteFile(stdinW, opts.stdin, #opts.stdin, written, nil)
-		kernel32.CloseHandle(stdinW)
+		if opts.stdin then M.write(stdinW --[[@as ffi.cdata*]], opts.stdin) end
+		if not opts.keepsStdin then kernel32.CloseHandle(stdinW) end
 	end
 
 	return {
 		handle       = pi.hProcess,
 		pid          = tonumber(pi.dwProcessId),
+		stdinHandle  = opts.keepsStdin and stdinW or nil,
 		stdoutHandle = stdoutR,
 		stderrHandle = stderrR
 	}
